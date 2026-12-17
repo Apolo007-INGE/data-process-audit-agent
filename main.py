@@ -37,12 +37,37 @@ while True:
         types.Content(role="user", parts=[types.Part.from_text(text=user_input)])
     )
 
-    while True:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=history,
-            config=config
-        )
+    import time
+from google.genai.errors import ClientError
+
+def call_gemini_with_retry(client, model, contents, config, max_retries=5):
+    for attempt in range(max_retries):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except ClientError as e:
+            if "429" in str(e) and attempt < max_retries - 1:
+                wait_seconds = 35
+                print(f"  [Límite de cuota 429] Esperando {wait_seconds}s para reintentar ({attempt + 1}/{max_retries})...")
+                time.sleep(wait_seconds)
+            else:
+                raise
+
+# ... (el resto de tu código que va antes del while True) ...
+
+while True:
+    response = call_gemini_with_retry(client, MODEL, history, config)
+    time.sleep(4)  # Mantiene el ritmo por debajo de 15 req/min
+
+    if response.candidates and response.candidates[0].content:
+        history.append(response.candidates[0].content)
+while True:
+        response = call_gemini_with_retry(client, MODEL, history, config)
+time.sleep(4)  # Mantiene el ritmo por debajo de 15 req/min
+        
 
         if response.candidates and response.candidates[0].content:
             history.append(response.candidates[0].content)
