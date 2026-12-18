@@ -64,22 +64,16 @@ while True:
 
     if response.candidates and response.candidates[0].content:
         history.append(response.candidates[0].content)
-while True:
-        response = call_gemini_with_retry(client, MODEL, history, config)
-time.sleep(4)  # Mantiene el ritmo por debajo de 15 req/min
-        
 
-        if response.candidates and response.candidates[0].content:
-            history.append(response.candidates[0].content)
 
-        if response.function_calls:
-            tool_parts = []
-            for call in response.function_calls:
-                result = agent.execute_tool(call.name, dict(call.args or {}))
-                tool_parts.append(
-                    types.Part.from_function_response(name=call.name, response=result)
-                )
-            history.append(types.Content(role="user", parts=tool_parts))
-        else:
-            print(f"\nAsistente: {response.text}\n")
-            break
+    if response.function_calls:
+        tool_parts = []
+        for call in response.function_calls:
+            result = agent.execute_tool(call.name, dict(call.args or {}))
+            tool_parts.append(
+                types.Part.from_function_response(name=call.name, response=result)
+            )
+        history.append(types.Content(role="user", parts=tool_parts))
+    else:
+        print(f"\nAsistente: {response.text}\n")
+        break
