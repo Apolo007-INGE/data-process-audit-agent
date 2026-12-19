@@ -135,7 +135,7 @@ def render_3sigma_chart(df: pd.DataFrame, column: str, stats: dict):
     )
 
     chart = (line + points + rules).properties(height=360).interactive()
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
 
 def render_pareto_chart(pareto_rows: list[dict], column: str):
@@ -179,11 +179,11 @@ def render_pareto_chart(pareto_rows: list[dict], column: str):
         .resolve_scale(y="independent")
         .properties(height=380)
     )
-    st.altair_chart(chart, use_container_width=True)
+    st.altair_chart(chart, width="stretch")
 
     st.dataframe(
         pareto_df[["Categoría", "Frecuencia", "% Individual", "% Acumulado"]],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
             "Categoría": st.column_config.TextColumn(
@@ -314,7 +314,7 @@ def render_anova_section(df: pd.DataFrame, numeric_cols: list[str], group_cols: 
         )
         .properties(height=340)
     )
-    st.altair_chart(boxplot, use_container_width=True)
+    st.altair_chart(boxplot, width="stretch")
 
     summary = (
         work.groupby("group")["value"]
@@ -330,7 +330,7 @@ def render_anova_section(df: pd.DataFrame, numeric_cols: list[str], group_cols: 
         .rename(columns={"group": group_col})
         .sort_values("media", ascending=False)
     )
-    st.dataframe(summary.round(4), use_container_width=True, hide_index=True)
+    st.dataframe(summary.round(4), width="stretch", hide_index=True)
 
 # --- Inicialización ---
 try:
@@ -382,7 +382,7 @@ with st.sidebar:
 
     if view == "💬 Chat con el Agente":
         st.divider()
-        if st.button("Limpiar conversación", use_container_width=True):
+        if st.button("Limpiar conversación", width="stretch"):
             st.session_state.messages = []
             st.session_state.gemini_history = []
             st.rerun()
@@ -483,9 +483,11 @@ else:
 
     try:
         df, meta = agent._load_dataframe_with_meta(rel_path)
+        df.columns = [str(c) for c in df.columns]
     except Exception as e:
         st.error(f"No se pudo cargar `{rel_path}`: {e}")
         st.stop()
+
 
     # Métricas rápidas del dataset
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -510,7 +512,7 @@ else:
         max_value=min(500, max(len(df), 5)),
         value=min(20, max(len(df), 5)),
     )
-    st.dataframe(df.head(n_rows), use_container_width=True)
+    st.dataframe(df.head(n_rows), width="stretch")
 
     st.divider()
 
