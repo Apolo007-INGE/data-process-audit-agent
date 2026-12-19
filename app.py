@@ -5,6 +5,7 @@ from pathlib import Path
 
 import altair as alt
 import pandas as pd
+from scipy import stats as scipy_stats
 import streamlit as st
 from dotenv import load_dotenv
 from google import genai
@@ -138,34 +139,198 @@ def render_3sigma_chart(df: pd.DataFrame, column: str, stats: dict):
 
 
 def render_pareto_chart(pareto_rows: list[dict], column: str):
-    pareto_df = pd.DataFrame(pareto_rows)
+    pareto_df = pd.DataFrame(pareto_rows).rename(columns={
+        "category": "Categoría",
+        "count": "Frecuencia",
+        "pct": "% Individual",
+        "cumulative_pct": "% Acumulado",
+    })
+
+    # Etiqueta corta solo para el eje X; el tooltip conserva el texto completo
+    pareto_df["Etiqueta"] = pareto_df["Categoría"].astype(str).apply(
+        lambda s: s if len(s) <= 28 else s[:25] + "..."
+    )
 
     base = alt.Chart(pareto_df).encode(
-        x=alt.X("category:N", sort=None, title=column)
+        x=alt.X(
+            "Etiqueta:N",
+            sort=None,
+            title=column,
+            axis=alt.Axis(labelAngle=-30, labelLimit=180),
+        )
     )
 
     bars = base.mark_bar(color="#2e86ab").encode(
-        y=alt.Y("count:Q", title="Frecuencia"),
-        tooltip=["category", "count", "pct", "cumulative_pct"],
+        y=alt.Y("Frecuencia:Q", title="Frecuencia (conteo)"),
+        tooltip=["Categoría", "Frecuencia", "% Individual", "% Acumulado"],
     )
 
     line = base.mark_line(color="#e76f51", point=True, strokeWidth=2.5).encode(
         y=alt.Y(
-            "cumulative_pct:Q",
+            "% Acumulado:Q",
             title="% Acumulado",
             scale=alt.Scale(domain=[0, 100]),
         ),
-        tooltip=["category", "count", "pct", "cumulative_pct"],
+        tooltip=["Categoría", "Frecuencia", "% Individual", "% Acumulado"],
     )
 
     chart = (
         alt.layer(bars, line)
         .resolve_scale(y="independent")
-        .properties(height=360)
+        .properties(height=380)
     )
     st.altair_chart(chart, use_container_width=True)
-    st.dataframe(pareto_df, use_container_width=True, hide_index=True)
 
+    st.dataframe(
+        pareto_df[["Categoría", "Frecuencia", "% Individual", "% Acumulado"]],
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Categoría": st.column_config.TextColumn(
+                "Categoría",
+                width="large",
+                help="Valor único encontrado en la columna analizada.",
+            ),
+            "Frecuencia": st.column_config.NumberColumn(
+                "Frecuencia (n)",
+                help="Cantidad de veces que aparece esta categoría en la columna.",
+            ),
+            "% Individual": st.column_config.NumberColumn(
+                "% Individual",
+                format="%.2f%%",
+                help="Porcentaje que representa esta categoría respecto al total de registros no nulos.",
+            ),
+            "% Acumulado": st.column_config.NumberColumn(
+                "% Acumulado",
+                format="%.2f%%",
+                help="Suma progresiva de los porcentajes desde la categoría más frecuente (principio 80/20).",
+            ),
+        },
+    )
+
+    with st.expander("¿Cómo leer este diagrama de Pareto?"):
+        st.markdown(
+            "- **Barras azules (`Frecuencia`):** muestran cuántas veces se repite cada categoría, ordenadas de mayor a menor.\n"
+            "- **Línea naranja (`% Acumulado`):** suma los porcentajes de izquierda a derecha hasta llegar a 100%.\n"
+            "- **Regla 80/20:** busca el punto donde la línea cruza el 80%; esas primeras categorías concentran la mayor parte de los casos."
+        )
+
+
+
+def find_anova_candidates(df: pd.DataFrame) -> tuple[list[str], list[str]]:
+    numeric_cols = []
+    group_cols = []
+
+    for col in df.columns:
+        col_name = str(col)
+        s_num = pd.to_numeric(df[col], errors="coerce")
+        valid_num_ratio = s_num.notna().mean() if len(df) > 0 else 0
+
+        if valid_num_ratio >= 0.7 and s_num.nunique(dropna=True) > 2:
+            numeric_cols.append(col_name)
+
+        n_unique = df[col].dropna().nunique()
+        if 2 <= n_unique <= 20:
+            group_counts = df[col].dropna().value_counts()
+            if (group_counts >= 2).sum() >= 2:
+                group_cols.append(col_name)
+
+    return numeric_cols, group_cols
+
+
+def render_anova_section(df: pd.DataFrame, numeric_cols: list[str], group_cols: list[str]):
+    st.divider()
+    st.subheader("Análisis ANOVA de un factor (Local)")
+
+    if not numeric_cols or not group_cols:
+        st.info(
+            "Este dataset no tiene una combinación válida para ANOVA "
+            "(se requiere al menos 1 variable numérica y 1 variable de agrupación "
+            "con entre 2 y 20 categorías y mínimo 2 observaciones por grupo)."
+        )
+        return
+
+    c_num, c_grp, c_alpha = st.columns([2, 2, 1])
+    with c_num:
+        target_col = st.selectbox("Variable numérica (respuesta Y)", numeric_cols, key="anova_y")
+    with c_grp:
+        # Evita seleccionar la misma columna como Y y factor si está en ambas listas
+        valid_groups = [g for g in group_cols if g != target_col]
+        if not valid_groups:
+            st.info("No hay una columna de agrupación distinta a la variable numérica seleccionada.")
+            return
+        group_col = st.selectbox("Factor / grupo (X)", valid_groups, key="anova_x")
+    with c_alpha:
+        alpha = st.number_input("α (significancia)", min_value=0.01, max_value=0.10, value=0.05, step=0.01)
+
+    work = pd.DataFrame({
+        "group": df[group_col].astype(str),
+        "value": pd.to_numeric(df[target_col], errors="coerce"),
+    }).dropna()
+
+    # Conservar solo grupos con al menos 2 datos
+    counts = work["group"].value_counts()
+    valid_labels = counts[counts >= 2].index.tolist()
+    work = work[work["group"].isin(valid_labels)]
+
+    if len(valid_labels) < 2:
+        st.warning("Se necesitan al menos 2 grupos con 2 o más registros numéricos válidos.")
+        return
+
+    samples = [work.loc[work["group"] == g, "value"].to_numpy() for g in valid_labels]
+    f_stat, p_val = scipy_stats.f_oneway(*samples)
+
+    # Tamaño del efecto: Eta cuadrada (SS_between / SS_total)
+    grand_mean = work["value"].mean()
+    ss_total = ((work["value"] - grand_mean) ** 2).sum()
+    ss_between = sum(len(s) * ((s.mean() - grand_mean) ** 2) for s in samples)
+    eta_sq = float(ss_between / ss_total) if ss_total > 0 else 0.0
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Estadístico F", f"{f_stat:.4f}")
+    m2.metric("Valor p", f"{p_val:.4g}")
+    m3.metric("Eta² (efecto)", f"{eta_sq:.3f}")
+    m4.metric("Grupos evaluados", len(valid_labels))
+
+    if p_val < alpha:
+        st.success(
+            f"**Se rechaza H₀ (p < {alpha:.2f}):** existen diferencias estadísticamente "
+            f"significativas en la media de `{target_col}` según `{group_col}`."
+        )
+    else:
+        st.info(
+            f"**No se rechaza H₀ (p ≥ {alpha:.2f}):** no hay evidencia suficiente de "
+            f"diferencias en la media de `{target_col}` entre los grupos de `{group_col}`."
+        )
+
+    # Boxplot comparativo en Altair
+    boxplot = (
+        alt.Chart(work)
+        .mark_boxplot(extent="min-max", size=35)
+        .encode(
+            x=alt.X("group:N", title=group_col),
+            y=alt.Y("value:Q", title=target_col, scale=alt.Scale(zero=False)),
+            color=alt.Color("group:N", legend=None),
+        )
+        .properties(height=340)
+    )
+    st.altair_chart(boxplot, use_container_width=True)
+
+    summary = (
+        work.groupby("group")["value"]
+        .agg(
+            n="count",
+            media="mean",
+            desv_std="std",
+            mediana="median",
+            minimo="min",
+            maximo="max",
+        )
+        .reset_index()
+        .rename(columns={"group": group_col})
+        .sort_values("media", ascending=False)
+    )
+    st.dataframe(summary.round(4), use_container_width=True, hide_index=True)
 
 # --- Inicialización ---
 try:
@@ -324,11 +489,12 @@ else:
 
     # Métricas rápidas del dataset
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Filas", f"{len(df):,}")
-    c2.metric("Columnas", f"{len(df.columns):,}")
-    c3.metric("Duplicados", f"{int(df.duplicated().sum()):,}")
-    c4.metric("Encoding", meta["encoding"])
-    c5.metric("Encabezado (fila)", meta["suggested_header_row"])
+    c1.metric("Filas", f"{len(df):,}", help="Total de registros leídos después de la fila de encabezado.")
+    c2.metric("Columnas", f"{len(df.columns):,}", help="Total de campos o variables detectadas en la tabla.")
+    c3.metric("Duplicados", f"{int(df.duplicated().sum()):,}", help="Filas exactamente idénticas a otra fila anterior.")
+    c4.metric("Encoding", meta["encoding"], help="Codificación de texto usada para abrir el archivo (excel, utf-8-sig, cp1252 o latin-1).")
+    c5.metric("Encabezado (fila)", meta["suggested_header_row"], help="Índice (empezando en 0) donde el agente detectó los nombres reales de columna, saltando títulos previos.")
+
 
     # Diagnóstico de higiene de nombres de columna
     hidden_issues = detect_hidden_chars_in_columns(df.columns)
@@ -372,9 +538,19 @@ else:
             f"Límites IQR: **[{analysis['limits_iqr']['low']}, {analysis['limits_iqr']['high']}]**"
         )
         render_3sigma_chart(df, selected_col, analysis)
+        with st.expander("¿Qué significan estas siglas (UCL, LCL, IQR)?"):
+            st.markdown(
+                "- **Media:** promedio central de la columna.\n"
+                "- **Desv. estándar (`σ`):** qué tanto se dispersan los datos respecto al promedio.\n"
+                "- **LCL (-3σ) / UCL (+3σ):** límite inferior y superior de control. Un punto fuera de ese rango se marca en rojo como posible valor atípico o evento especial.\n"
+                "- **IQR (Rango Intercuartílico):** método alternativo basado en percentiles (`Q1` a `Q3`), útil cuando los datos tienen sesgo o extremos fuertes."
+            )
+
     else:
         st.caption(
             f"Registros no nulos: **{analysis['total_non_null']:,}** · "
             f"Categorías únicas: **{analysis['unique_categories']:,}**"
         )
         render_pareto_chart(analysis["pareto"], selected_col)
+    num_cols, grp_cols = find_anova_candidates(df)
+    render_anova_section(df, num_cols, grp_cols)
